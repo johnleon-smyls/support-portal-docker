@@ -5,10 +5,7 @@ x-backend-defaults: &backend_defaults
   <<: *image
   restart: unless-stopped
   volumes:
-    - sp-apps-data:/home/frappe/frappe-bench/apps
-    - sp-env-data:/home/frappe/frappe-bench/env
     - sp-sites-data:/home/frappe/frappe-bench/sites
-    - sp-logs-data:/home/frappe/frappe-bench/logs
   depends_on:
     sp-configurator:
       condition: service_completed_successfully
@@ -79,10 +76,7 @@ services:
       DB_HOST: ${DB_HOST:-sp-mariadb}
       DB_PORT: ${DB_PORT:-3306}
     volumes:
-      - sp-apps-data:/home/frappe/frappe-bench/apps
-      - sp-env-data:/home/frappe/frappe-bench/env
       - sp-sites-data:/home/frappe/frappe-bench/sites
-      - sp-logs-data:/home/frappe/frappe-bench/logs
     depends_on:
       sp-redis-cache:
         condition: service_healthy
@@ -148,10 +142,7 @@ services:
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin}
       SITE_NAME: ${SITE_NAME:-support-portal.local}
     volumes:
-      - sp-apps-data:/home/frappe/frappe-bench/apps
-      - sp-env-data:/home/frappe/frappe-bench/env
       - sp-sites-data:/home/frappe/frappe-bench/sites
-      - sp-logs-data:/home/frappe/frappe-bench/logs
     depends_on:
       sp-mariadb:
         condition: service_healthy
@@ -184,10 +175,7 @@ services:
       PROXY_READ_TIMEOUT: 120
       CLIENT_MAX_BODY_SIZE: 50m
     volumes:
-      - sp-apps-data:/home/frappe/frappe-bench/apps
-      - sp-env-data:/home/frappe/frappe-bench/env
       - sp-sites-data:/home/frappe/frappe-bench/sites
-      - sp-logs-data:/home/frappe/frappe-bench/logs
     ports:
       - "4000:8080"
     depends_on:
@@ -207,10 +195,7 @@ services:
       FRAPPE_REDIS_CACHE: redis://sp-redis-cache:6379
       FRAPPE_REDIS_QUEUE: redis://sp-redis-queue:6379
     volumes:
-      - sp-apps-data:/home/frappe/frappe-bench/apps
-      - sp-env-data:/home/frappe/frappe-bench/env
       - sp-sites-data:/home/frappe/frappe-bench/sites
-      - sp-logs-data:/home/frappe/frappe-bench/logs
     depends_on:
       sp-configurator:
         condition: service_completed_successfully
@@ -279,10 +264,7 @@ services:
         condition: service_started
 
 volumes:
-  sp-apps-data:
-  sp-env-data:
   sp-sites-data:
-  sp-logs-data:
   sp-mariadb-data:
   sp-redis-cache-data:
   sp-redis-queue-data:
