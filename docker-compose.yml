@@ -1,0 +1,289 @@
+x-image: &image
+  image: ${IMAGE:-sp-helpdesk:v15}
+
+x-backend-defaults: &backend_defaults
+  <<: *image
+  restart: unless-stopped
+  volumes:
+    - sp-apps-data:/home/frappe/frappe-bench/apps
+    - sp-env-data:/home/frappe/frappe-bench/env
+    - sp-sites-data:/home/frappe/frappe-bench/sites
+    - sp-logs-data:/home/frappe/frappe-bench/logs
+  depends_on:
+    sp-configurator:
+      condition: service_completed_successfully
+    sp-create-site:
+      condition: service_completed_successfully
+
+services:
+  sp-mariadb:
+    image: mariadb:10.6
+    container_name: sp-mariadb
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:-admin}
+      MYSQL_CHARACTER_SET_SERVER: utf8mb4
+      MYSQL_COLLATION_SERVER: utf8mb4_unicode_ci
+    ports:
+      - "4306:3306"
+    volumes:
+      - sp-mariadb-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-p${DB_ROOT_PASSWORD:-admin}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  sp-redis-cache:
+    image: redis:6.2-alpine
+    container_name: sp-redis-cache
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    volumes:
+      - sp-redis-cache-data:/data
+
+  sp-redis-queue:
+    image: redis:6.2-alpine
+    container_name: sp-redis-queue
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    volumes:
+      - sp-redis-queue-data:/data
+
+  sp-configurator:
+    <<: *image
+    container_name: sp-configurator
+    restart: on-failure
+    entrypoint:
+      - bash
+      - -c
+    command:
+      - >
+        ls -1 apps > sites/apps.txt;
+        bench set-config -g db_host $$DB_HOST;
+        bench set-config -gp db_port $$DB_PORT;
+        bench set-config -g redis_cache "redis://sp-redis-cache:6379";
+        bench set-config -g redis_queue "redis://sp-redis-queue:6379";
+        bench set-config -g redis_socketio "redis://sp-redis-queue:6379";
+        bench set-config -gp socketio_port 9000;
+        bench set-config -gp server_script_enabled 1;
+    environment:
+      DB_HOST: ${DB_HOST:-sp-mariadb}
+      DB_PORT: ${DB_PORT:-3306}
+    volumes:
+      - sp-apps-data:/home/frappe/frappe-bench/apps
+      - sp-env-data:/home/frappe/frappe-bench/env
+      - sp-sites-data:/home/frappe/frappe-bench/sites
+      - sp-logs-data:/home/frappe/frappe-bench/logs
+    depends_on:
+      sp-redis-cache:
+        condition: service_healthy
+      sp-redis-queue:
+        condition: service_healthy
+
+  sp-create-site:
+    <<: *image
+    container_name: sp-create-site
+    restart: "no"
+    entrypoint:
+      - bash
+      - -c
+    command:
+      - |
+        set -e
+        wait-for-it -t 120 $$DB_HOST:$$DB_PORT
+        wait-for-it -t 120 sp-redis-cache:6379
+        wait-for-it -t 120 sp-redis-queue:6379
+        export start=$$(date +%s)
+        until [[ -n $$(grep -hs ^ sites/common_site_config.json | jq -r ".db_host // empty") ]] &&
+          [[ -n $$(grep -hs ^ sites/common_site_config.json | jq -r ".redis_cache // empty") ]] &&
+          [[ -n $$(grep -hs ^ sites/common_site_config.json | jq -r ".redis_queue // empty") ]]
+        do
+          echo "Waiting for configurator..."
+          sleep 5
+          if (( $$(date +%s)-start > 120 )); then
+            echo "Timeout waiting for common_site_config.json"
+            exit 1
+          fi
+        done
+        echo "Config ready."
+        if [ ! -d "sites/$$SITE_NAME" ]; then
+          echo "Creating site $$SITE_NAME..."
+          bench new-site \
+            --verbose \
+            --mariadb-user-host-login-scope='%' \
+            --admin-password=$$ADMIN_PASSWORD \
+            --db-root-username=$$DB_ROOT_USER \
+            --db-root-password=$$DB_ROOT_PASSWORD \
+            --install-app helpdesk \
+            --set-default $$SITE_NAME
+          echo "Installing telephony..."
+          bench --site $$SITE_NAME install-app telephony
+          echo "Creating localhost symlink for site resolution..."
+          ln -sf $$SITE_NAME sites/localhost
+          echo "Building assets..."
+          bench build --app helpdesk
+          echo "Clearing cache and running migrations..."
+          bench --site $$SITE_NAME clear-cache
+          bench --site $$SITE_NAME migrate
+          echo "Setting up Mailpit email account..."
+          bench --site $$SITE_NAME execute frappe.client.insert --kwargs '{"doc": {"doctype": "Email Account", "email_account_name": "Mailpit", "email_id": "notifications@'"$$SITE_NAME"'", "smtp_server": "sp-mailpit", "smtp_port": 1025, "use_tls": 0, "use_ssl": 0, "no_smtp_authentication": 1, "enable_outgoing": 1, "default_outgoing": 1, "append_to": "Communication"}}' || echo "Mailpit setup skipped"
+          echo "All done!"
+        else
+          echo "Site $$SITE_NAME already exists. Skipping."
+        fi
+    environment:
+      DB_HOST: ${DB_HOST:-sp-mariadb}
+      DB_PORT: ${DB_PORT:-3306}
+      DB_ROOT_USER: ${DB_ROOT_USER:-root}
+      DB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin}
+      SITE_NAME: ${SITE_NAME:-support-portal.local}
+    volumes:
+      - sp-apps-data:/home/frappe/frappe-bench/apps
+      - sp-env-data:/home/frappe/frappe-bench/env
+      - sp-sites-data:/home/frappe/frappe-bench/sites
+      - sp-logs-data:/home/frappe/frappe-bench/logs
+    depends_on:
+      sp-mariadb:
+        condition: service_healthy
+      sp-configurator:
+        condition: service_completed_successfully
+
+  sp-backend:
+    <<: *backend_defaults
+    container_name: sp-backend
+    environment:
+      FRAPPE_REDIS_CACHE: redis://sp-redis-cache:6379
+      FRAPPE_REDIS_QUEUE: redis://sp-redis-queue:6379
+
+  sp-frontend:
+    <<: *image
+    container_name: sp-frontend
+    restart: unless-stopped
+    entrypoint:
+      - bash
+      - -c
+    command:
+      - sed 's/\r$//' /usr/local/bin/nginx-entrypoint.sh | bash
+    environment:
+      BACKEND: sp-backend:8000
+      SOCKETIO: sp-websocket:9000
+      FRAPPE_SITE_NAME_HEADER: ${SITE_NAME:-support-portal.local}
+      UPSTREAM_REAL_IP_ADDRESS: 127.0.0.1
+      UPSTREAM_REAL_IP_HEADER: X-Forwarded-For
+      UPSTREAM_REAL_IP_RECURSIVE: "off"
+      PROXY_READ_TIMEOUT: 120
+      CLIENT_MAX_BODY_SIZE: 50m
+    volumes:
+      - sp-apps-data:/home/frappe/frappe-bench/apps
+      - sp-env-data:/home/frappe/frappe-bench/env
+      - sp-sites-data:/home/frappe/frappe-bench/sites
+      - sp-logs-data:/home/frappe/frappe-bench/logs
+    ports:
+      - "4000:8080"
+    depends_on:
+      sp-backend:
+        condition: service_started
+      sp-websocket:
+        condition: service_started
+
+  sp-websocket:
+    <<: *image
+    container_name: sp-websocket
+    restart: unless-stopped
+    command:
+      - node
+      - /home/frappe/frappe-bench/apps/frappe/socketio.js
+    environment:
+      FRAPPE_REDIS_CACHE: redis://sp-redis-cache:6379
+      FRAPPE_REDIS_QUEUE: redis://sp-redis-queue:6379
+    volumes:
+      - sp-apps-data:/home/frappe/frappe-bench/apps
+      - sp-env-data:/home/frappe/frappe-bench/env
+      - sp-sites-data:/home/frappe/frappe-bench/sites
+      - sp-logs-data:/home/frappe/frappe-bench/logs
+    depends_on:
+      sp-configurator:
+        condition: service_completed_successfully
+      sp-create-site:
+        condition: service_completed_successfully
+
+  sp-queue-short:
+    <<: *backend_defaults
+    container_name: sp-queue-short
+    command:
+      - bench
+      - worker
+      - --queue
+      - short,default
+    environment:
+      FRAPPE_REDIS_CACHE: redis://sp-redis-cache:6379
+      FRAPPE_REDIS_QUEUE: redis://sp-redis-queue:6379
+
+  sp-queue-long:
+    <<: *backend_defaults
+    container_name: sp-queue-long
+    command:
+      - bench
+      - worker
+      - --queue
+      - long
+    environment:
+      FRAPPE_REDIS_CACHE: redis://sp-redis-cache:6379
+      FRAPPE_REDIS_QUEUE: redis://sp-redis-queue:6379
+
+  sp-scheduler:
+    <<: *backend_defaults
+    container_name: sp-scheduler
+    command:
+      - bench
+      - schedule
+    environment:
+      FRAPPE_REDIS_CACHE: redis://sp-redis-cache:6379
+      FRAPPE_REDIS_QUEUE: redis://sp-redis-queue:6379
+
+  sp-mailpit:
+    image: axllent/mailpit:v1.29.0
+    container_name: sp-mailpit
+    restart: unless-stopped
+    ports:
+      - "9025:8025"
+      - "9026:1025"
+    volumes:
+      - sp-mailpit-data:/data
+
+  sp-portal:
+    build:
+      context: "../Support Portal"
+      dockerfile: Dockerfile
+    container_name: sp-portal
+    restart: unless-stopped
+    ports:
+      - "4080:3000"
+    environment:
+      FRAPPE_INTERNAL_URL: http://sp-frontend:8080
+      NEXT_PUBLIC_FRAPPE_BASE_URL: http://localhost:4000
+      # Admin API keys no longer needed — cookie auth handles user sessions
+      NEXT_PUBLIC_API_DEBUG: "true"
+    depends_on:
+      sp-backend:
+        condition: service_started
+
+volumes:
+  sp-apps-data:
+  sp-env-data:
+  sp-sites-data:
+  sp-logs-data:
+  sp-mariadb-data:
+  sp-redis-cache-data:
+  sp-redis-queue-data:
+  sp-mailpit-data:

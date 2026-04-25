@@ -1,0 +1,10 @@
+[
+  {
+    "url": "https://github.com/frappe/helpdesk",
+    "branch": "v1.22.2"
+  },
+  {
+    "url": "https://github.com/frappe/telephony",
+    "branch": "develop"
+  }
+]
